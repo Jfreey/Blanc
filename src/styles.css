@@ -408,6 +408,25 @@ input, textarea { user-select: text; -webkit-user-select: text; }
 }
 /* 收起态那一排顶部按钮淡出过，浮出来时要淡回来 —— 浮层里它们是主要操作入口了 */
 .side.peeking .side-top { opacity: 1; transition: none; }
+/* 浮出态自带的「固定」按钮：位置和顶栏那个 .expand-btn **完全重合**。
+   背景：浮层 z-index 33 压过顶栏 31，顶栏那个按钮被卡片盖住、点不到；
+   以前只能在浮层里「点任何地方都固定」，用户点开一篇笔记侧栏就被钉住了。
+   现在把按钮画在浮层内部 —— 它不是顶栏按钮的替身，而是同一位置的第二份，
+   顶栏那个照旧负责 hover 唤出。
+   坐标直接抄顶栏的布局值，不去量 rect：
+     · 顶栏 padding-left 16px；有红绿灯让位时 = --tl-right + 12px（同 .topbar.inset）
+     · 上下居中 → top = (--topbar-h − 26px) / 2
+   .side 是 absolute; left/top:0 且无 border，它的 padding box 左缘就是窗口左缘，
+   所以这组值和 .topbar 里的按钮是同一套几何。 */
+.side .peek-pin {
+  position: absolute;
+  left: 16px;
+  top: calc((var(--topbar-h) - 26px) / 2);
+  margin: 0;
+  /* 压在卡片内容之上（卡片本体是 ::before 的 z-index:-1，内容默认 auto） */
+  z-index: 5;
+}
+.side.peek-inset .peek-pin { left: calc(var(--tl-right) + 12px); }
 /* 浮层模式下拖拽条要压在浮层（z-index 50）之上，且只覆盖浮层那截高度，
    不然拖到顶栏区域会误触发 */
 

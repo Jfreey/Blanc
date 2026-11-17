@@ -4336,28 +4336,33 @@ loadTree(curRoot).then((t) => {
       {!sideHidden && (
       <aside
         ref={sideRef}
-        className={"side" + (collapsed ? " collapsed" : "") + (peeking ? " peeking" : "")}
+        className={"side" + (collapsed ? " collapsed" : "") + (peeking ? " peeking" : "")
+          // 浮层里的「固定」按钮要和顶栏那个按钮落在同一位置，红绿灯让位要一起让
+          + (peeking && HAS_TRAFFIC_LIGHTS && !nativeFs ? " peek-inset" : "")}
         onMouseDown={(e) => {
           // 知识库菜单展开时，点侧栏里菜单以外的地方要收起它。
           // 以前全屏 .kb-backdrop 顺带兜了侧栏这一侧；现在 .side 的层叠上下文在
           // backdrop 之上（为了让下拉能点到），侧栏这一侧得自己判断。
           // .kb-row 是开关本身，交给它自己的 toggle，否则这里先关、click 又开回来。
           if (panel && !e.target.closest(".kb-drop") && !e.target.closest(".kb-row")) closePanel();
-          /* 浮出态：把「点一下就常开」这条接到面板自己身上（2026-10-18）。
-             浮层压过顶栏之后（.side.peeking z-index 33 > .topbar 31），
-             顶栏那个触发按钮被卡片盖住了 —— 而且**救不回来**：
-             .topbar 自己就是一个层叠上下文（position:relative + z-index），
-             里面的子元素再怎么抬 z-index 也只能排在 .topbar 那一层里，
-             出不了它的上下文。所以「hover 按钮浮出、click 按钮常开」这条
-             在浮出之后是点不到的，只能由浮层接管：
-             在浮层里做的任何操作都视为「用户要留着它」，顺手把收起态清掉。
-             mousedown 而不是 click：先切状态再让那一下 click 落到行上，
-             用户看到的就是「点开并常驻」，而不是「点了但侧栏缩回去了」。
-             标了 data-peek-stop 的控件例外 —— 目前只有「收起侧栏」，
-             它的意思正好相反。 */
-          if (peeking && !e.target.closest("[data-peek-stop]")) setCollapsedSafe(false);
+          /* ⚠️ 这里**不要**再「点一下就常开」（2026-11-17 用户指正）。
+             原先浮层压过顶栏、顶栏那个按钮点不到，于是退而求其次：在浮层里
+             点任何地方都算「用户要留着它」。结果是只想点开一篇笔记，侧栏却
+             被永久固定回来了 —— 用户报的就是这个。
+             现在改成：浮层自己长一个和顶栏按钮同位置的「固定」按钮
+             （见下面的 .peek-pin），点它才固定；点别处只做别处的事，
+             侧栏仍然是临时浮出，指针移开就收。 */
         }}
         >
+        {/* 浮出态的「固定」按钮：位置、外观和顶栏那个 .expand-btn 完全重合，
+            但它画在浮层里（.side.peeking 的层叠上下文内），所以不会被卡片盖住。
+            顶栏那个按钮仍在（指针悬停它来唤出浮层），只是此刻被压在卡片下面。 */}
+        {peeking && (
+          <button className="expand-btn peek-pin" title="固定侧栏"
+            onClick={() => setCollapsedSafe(false)}>
+            {ICONS.panel}
+          </button>
+        )}
         {/* 无标题栏：整条顶栏都是窗口拖拽区（按钮会自动阻断拖拽） */}
         {/* has-tl 已经删掉：它只加左内边距，而这排按钮是 margin-left:auto 右对齐的，
             缩不缩内容盒渲染结果完全一样（styles.css 里留了记录）。
@@ -4370,8 +4375,10 @@ loadTree(curRoot).then((t) => {
               onClick={() => curRoot && onCreate({ type: "dir", rel: "", name: rootName(curRoot) }, "file")}>
               {ICONS.squarePen}
             </button>
-            <button className="icon-btn" title="收起侧栏" data-peek-stop
-              onClick={() => setCollapsedSafe(true)}>
+            {/* 收起侧栏。浮出态下它的意思是「把这个临时浮层收回去」——
+                收起的动作对应的是 peeking，不是 collapsed（那会儿本来就是收起的）。 */}
+            <button className="icon-btn" title="收起侧栏"
+              onClick={() => (peeking ? setPeeking(false) : setCollapsedSafe(true))}>
               {ICONS.panel}
             </button>
           </div>
