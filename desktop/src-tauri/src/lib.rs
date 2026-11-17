@@ -512,6 +512,40 @@ fn set_theme_mode(app: tauri::AppHandle, mode: String) {
     }
 }
 
+/// 新文档窗口该摆在哪儿：在最近那个文档窗口的右下方错开一点。
+///
+/// 为什么需要：文档窗口都按 1180×760 建，而 window-state 又会让它们落到
+/// 同一组坐标，于是第二个文档窗口**严丝合缝盖住**第一个 —— 用户能看到的
+/// 只是「内容变了」，很难意识到其实多出一个窗口（用户 2026-11-17 报的就是
+/// 这个观感，实测窗口数是对的）。
+///
+/// 只对**新建**的窗口生效：同一篇再打开走的是 lookup_doc_window 那条路
+/// （把已有窗口叫到前面），不会跑到这里来改用户摆好的位置。
+fn cascade_position(app: &tauri::AppHandle) -> Option<tauri::LogicalPosition<f64>> {
+    use tauri::Manager;
+    let mut edge: Option<(i32, i32)> = None;
+    let mut scale = 1.0f64;
+    for (label, w) in app.webview_windows() {
+        if !label.starts_with("doc-") {
+            continue;
+        }
+        if let Ok(p) = w.outer_position() {
+            scale = w.scale_factor().unwrap_or(1.0);
+            // 取最靠右下的那个，级联才是一级一级往下走，不会叠回原点
+            edge = Some(match edge {
+                None => (p.x, p.y),
+                Some((x, y)) => (x.max(p.x), y.max(p.y)),
+            });
+        }
+    }
+    let (x, y) = edge?;
+    // 逻辑像素偏移：Retina 上 outer_position 是物理像素，得先除回去
+    Some(tauri::LogicalPosition::new(
+        x as f64 / scale + 28.0,
+        y as f64 / scale + 28.0,
+    ))
+}
+
 /// 打开「某篇文档」的窗口：已有就置前，没有就新建。
 /// 返回窗口 label。
 fn open_doc_window(app: &tauri::AppHandle, key: &str, qs: &str, title: &str) -> String {
@@ -555,6 +589,10 @@ fn open_doc_window(app: &tauri::AppHandle, key: &str, qs: &str, title: &str) -> 
         .build()
     {
         Ok(w) => {
+            // 级联错开：盖在上一篇上会让人以为「还是同一个窗口」
+            if let Some(pos) = cascade_position(app) {
+                let _ = w.set_position(pos);
+            }
             // 建好立刻按用户选的那一档铺底色：这段间隙露的就是它，不铺就是一下闪
             let c = theme_background_color(app, &w);
             let _ = w.set_background_color(Some(c));
@@ -646,33 +684,91 @@ fn set_opened(p: Option<String>) {
     }
 }
 
+/* 读一份「知识库根目录」的快照，只回答一个问题：这个路径在不在某个库里。
+ *
+ * 以前这件事完全交给前端（理由见下面 deliver_opened_path 里 2026-10-17 那段）。
+ * 现在壳这边也读，是因为那条路的**前提太多**：主窗口活着、前端挂载完、
+ * 事件监听挂上了、resolveInRoots 判对了 —— 四条缺一条，用户双击一个库外
+ * 文件就不再是「开窗口」，而是静默变成「把当前窗口那篇换掉」（用户 2026-11-17 报的）。
+ *
+ * 注意这**不是**要抢 config 的所有权：只读，不写；读不到（单库模式、
+ * 文件还没建、JSON 坏了）返回 None，调用方会退回原来「交给前端」的路。
+ * 真正的风险是两处都能**写**同一个文件，这里没有这个问题。
+ */
+fn library_roots() -> Vec<String> {
+    let cfg = std::env::var("BLANC_CONFIG")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_default();
+            std::path::PathBuf::from(home).join(".blanc").join("config.json")
+        });
+    let Ok(text) = std::fs::read_to_string(cfg) else { return Vec::new() };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return Vec::new() };
+    v.get("roots")
+        .and_then(|r| r.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Some(true) = 在某个知识库里，Some(false) = 不在，None = 读不到配置（不确定）。
+fn in_library(path: &str) -> Option<bool> {
+    let roots = library_roots();
+    if roots.is_empty() {
+        return None;
+    }
+    let p = path.trim_end_matches('/');
+    Some(roots.iter().any(|r| {
+        let r = r.trim_end_matches('/');
+        // 前缀必须跟分隔符，否则 /a/notes 会认领 /a/notes-旧/x.md
+        !r.is_empty()
+            && p.len() > r.len()
+            && p.starts_with(r)
+            && p.as_bytes()[r.len()] == b'/'
+    }))
+}
+
 /* 系统刚给我们一个文件路径时走这里。
  *
- * 为什么判断「它在不在某个知识库里」交给前端而不在 Rust 做：
- * 知识库列表归 server.mjs 管（~/.blanc/config.json），Rust 再读一遍就成了
- * 第二份真相 —— 配置一改两处就会漂。而前端本来就持有 roots
- * （App.jsx 的 refreshRoots），让它判断只有一份事实，也不会不一致。
- *
- * 冷启动 vs 运行中的分界还是 OPENED_TAKEN：
+ * 冷启动 vs 运行中的分界是 OPENED_TAKEN：
  *   · 没取过 → 前端还没挂载，存进 OPENED，主窗口起来自己取走
- *   · 取过   → 主窗口在跑，emit 过去；它决定是切库开这篇，还是开外部文件窗口
+ *   · 取过   → 主窗口在跑，按「在不在库里」分流
  *
- * 2026-10-17 之前运行中是**直接** open_doc_window 的，代价是：知识库里的
- * 文件也会被当成库外文件另开一个没有侧栏的窗口，用户报「没法定位到对应的
- * 笔记库」。
+ * 分流规则（2026-11-17 改）：
+ *   · 库外 → 壳这边**直接**开窗口。以前是 emit 给前端、由它调
+ *     spawnForPath，于是「能不能开出窗口」取决于主窗口在不在、监听活没活。
+ *     用户报「双击第二个库外文件，内容在当前窗口里变了」就出在这条链上：
+ *     只要前端那侧有一环没接住，事件就落空，而主窗口恰好显示着上一篇，
+ *     看起来就是「被替换了」。
+ *   · 库内 → 仍然 emit 给主窗口，由它切库打开。这条必须留在前端：
+ *     侧栏、树、当前库都是前端的状态，壳里没有这些概念。
+ *
+ * 不是回到 2026-10-17 之前那种「一律直接开窗口」—— 那时库内文件也会被开成
+ * 没有侧栏的窗口，用户报「没法定位到对应的笔记库」。现在只对**库外**这样走，
+ * 而「在不在库里」由 library_roots() 判，读不到配置时退回前端判。
  */
 fn deliver_opened_path(app: &tauri::AppHandle, p: &str) {
     note_recent_document(app, p);
     use std::sync::atomic::Ordering;
-    if OPENED_TAKEN.load(Ordering::Relaxed) {
-        use tauri::Emitter;
-        /* 定向发给主窗口，不是广播：独立窗口收到这条事件会把它当成
-           「系统让我开一篇」，把 URL 里那篇换成别人（见 opened_file 上的注释，
-           是同一个 bug 的另一条入口）。 */
-        let _ = app.emit_to("main", OPEN_FILE_EVENT, p);
-    } else {
+    if !OPENED_TAKEN.load(Ordering::Relaxed) {
         set_opened(Some(p.to_string()));
+        return;
     }
+    if in_library(p) == Some(false) {
+        let key = format!("path:{p}");
+        let qs = format!("ext={}", urlencode(p));
+        open_doc_window(app, &key, &qs, &title_for_path(p));
+        return;
+    }
+    use tauri::Emitter;
+    /* 定向发给主窗口，不是广播：独立窗口收到这条事件会把它当成
+       「系统让我开一篇」，把 URL 里那篇换成别人（见 opened_file 上的注释，
+       是同一个 bug 的另一条入口）。 */
+    let _ = app.emit_to("main", OPEN_FILE_EVENT, p);
 }
 
 /// 是不是「像路径的」命令行参数。

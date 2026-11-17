@@ -3677,6 +3677,10 @@ loadTree(curRoot).then((t) => {
          「我打开的是库里的文件，怎么弹了这个」。所以这里不再 offer：
          新窗口自己从 ?ext= 参数认出「我是库外文件窗口」，开完自己 offer。 */
       if (warm) {
+        /* 2026-11-17 起，库外文件的开窗已经挪到壳里（lib.rs 的
+           deliver_opened_path 直接调用 open_doc_window），正常运行不会走到这里。
+           留着是兜底：壳读不到知识库配置（单库模式、config 损坏）时，
+           仍然会把事件发过来，由前端按自己的 roots 再判一次。 */
         try { await windows.spawnForPath(absPath); }
         catch (e) { showToast(`开不了新窗口：${e?.message || e}`); }
       } else {
