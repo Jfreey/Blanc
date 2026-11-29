@@ -1926,7 +1926,7 @@ const SET_SECS = [
   { key: "about", label: "关于", icon: ICONS.about },
 ];
 
-function SettingsPanel({ onClose, secVis, onToggleSecVis, edFont, onFont, collapseOnExternal, onCollapseExt, showSaveFlag, onSaveFlag, docStats, onDocStats, sortMode, onSortMode, edSpacing, onSpacing, wide, onWide, themeMode, onTheme, palette, onPalette,
+function SettingsPanel({ onClose, secVis, onToggleSecVis, edFont, onFont, collapseOnExternal, onCollapseExt, showSaveFlag, onSaveFlag, docStats, onDocStats, sortMode, onSortMode, edSpacing, onSpacing, wide, onWide, pastePlain, onPastePlain, themeMode, onTheme, palette, onPalette,
   askAddRoot, onAskAddRoot, sidePeek, onPeek }) {
   // Esc 关闭；点遮罩关闭。焦点不给输入控件，所以不用做焦点陷阱
   useEffect(() => {
@@ -2152,6 +2152,11 @@ function SettingsPanel({ onClose, secVis, onToggleSecVis, edFont, onFont, collap
             {/* 全宽模式：改的是**正文栏**的宽度约束，和上面两个尺寸项是一类。 */}
             <SwitchRow on={wide} onChange={onWide} label="全宽模式"
               desc="正文铺满可用宽度，不再限制在便于阅读的一栏内" />
+            {/* 粘贴过滤：从网页 / Word / 聊天窗口复制时，剪贴板里除了文字还带着
+                一整套 HTML（字体、颜色、标题层级、列表、居中…）。开着就只取文字那一份，
+                换行还原成段落；关掉则照原样把结构也搬进来。 */}
+            <SwitchRow on={pastePlain} onChange={onPastePlain} label="粘贴时只保留纯文本"
+              desc="外部复制来的内容去掉字体、颜色和标题/列表结构，按原样文字贴进来" />
 
             <h5 className="set-sub">状态栏</h5>
             <SwitchRow on={showSaveFlag} onChange={onSaveFlag} label="显示保存状态"
@@ -2594,12 +2599,16 @@ export default function App() {
      大纲面板是**临时浮层**，让它盖住正文一小会儿是所有编辑器的通行做法
      （它自己是实心卡片，盖上去读得清），不值得拿 244px 的正文宽度去换。 */
   const [wide, setWide] = useState(() => uiPrefs.get().wide === true);
+  /* 粘贴过滤：默认开（外部剪贴板只留纯文本）。开关给的是「有人就想要原样」的
+     退路 —— 值存在 uiPrefs，编辑器每次粘贴现读，开着的那几个窗口立刻跟着变。 */
+  const [pastePlain, setPastePlain] = useState(() => uiPrefs.get().pastePlain !== false);
   useEffect(() => {
     const root = document.documentElement;
     if (wide) root.setAttribute("data-wide", "");
     else root.removeAttribute("data-wide");
   }, [wide]);
   const setWideMode = (v) => { setWide(v); uiPrefs.set({ wide: v }); };
+  const setPastePlainMode = (v) => { setPastePlain(v); uiPrefs.set({ pastePlain: v }); };
   const toggleSecVis = (k) =>
     setSecVis((v) => { const n = { ...v, [k]: !v[k] }; uiPrefs.set({ secVis: n }); return n; });
   const setCollapseExt = (v) => { setCollapseOnExternal(v); uiPrefs.set({ collapseOnExternal: v }); };
@@ -5015,6 +5024,7 @@ loadTree(curRoot).then((t) => {
              顶栏下拉那一处传了，所以那条路是通的，只有设置面板这条路断着。 */
           edSpacing={edSpacing} onSpacing={setEdSpacingPx}
           wide={wide} onWide={setWideMode}
+          pastePlain={pastePlain} onPastePlain={setPastePlainMode}
           themeMode={themeMode} onTheme={setThemeMode}
           palette={palette} onPalette={setPalette} />
       )}

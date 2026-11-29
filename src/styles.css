@@ -142,6 +142,8 @@ svg { width: 16px; height: 16px; flex: none; }
      新增原来没有对应的一支 —— 拿强调色顶会和链接、选区混在一起。 */
   --diff-add: #2f7d4f;
   --diff-add-soft: rgba(47, 125, 79, 0.10);
+  /* 脚注引用 [n] / 定义裸序号 n 的字色：比正文淡一档、又要点得醒（都可点） */
+  --fn-ink: #9a6b2f;
   /* 右侧悬浮三件套（导航条 / 大纲面板 / 右下角保存胶囊）共用的右缘留白。
      三者分别定位在 .editor-wrap 和 .main 里，但这两个容器的右缘是同一条线，
      所以靠这一个变量对齐 —— 之前是 30px / 0 / 10px 三个各写各的，看着像散着长的。 */
@@ -2379,6 +2381,7 @@ html[data-wide] .editor-skeleton { max-width: none; padding-inline: var(--ed-pad
   /* 暗底上的新增行：亮绿才跳得出来，同 danger 反过来调一档 */
   --diff-add: #7ad19a;
   --diff-add-soft: rgba(122, 209, 154, .14);
+  --fn-ink: #d9a35e;
 
   /* 查找高亮：亮色是明黄，暗底上明黄会**刺眼且盖住字** —— 改成深琥珀，
      底色压暗、由浅色的 --ink 压在上面反而更清楚。 */
@@ -2429,6 +2432,132 @@ html[data-wide] .editor-skeleton { max-width: none; padding-inline: var(--ed-pad
   background: var(--find-hit-cur);
   box-shadow: 0 0 0 1.5px rgba(200, 140, 0, .55);
 }
+
+/* ===== 脚注（Obsidian 风格：[^1] 落盘，正文引用显示 [1]、定义序号显示裸 1）=====
+   引用在 DOM 里是 <sup>1</sup>（Milkdown gfm 节点，contenteditable=false），
+   文本仍是裸 `1` —— 方括号是伪元素画的，getMarkdown() 读 ProseMirror doc，
+   落盘字节不受影响。定义是 <dl><dt>1</dt><dd>…</dd></dl>，dt 不戴方括号。 */
+.mk-host .ProseMirror sup[data-type="footnote_reference"] {
+  cursor: pointer;
+  font-size: .82em;
+  line-height: 0;
+  color: var(--fn-ink);
+  /* sup 默认是 vertical-align:super，这里保留上标但收紧，避免挤高行距 */
+  vertical-align: super;
+  white-space: nowrap;
+}
+.mk-host .ProseMirror sup[data-type="footnote_reference"]::before { content: "["; }
+.mk-host .ProseMirror sup[data-type="footnote_reference"]::after  { content: "]"; }
+.mk-host .ProseMirror sup[data-type="footnote_reference"]:hover {
+  background: var(--hover-soft);
+  border-radius: 3px;
+}
+
+/* 定义块：左侧一条淡线 + 序号和解释同一行（Obsidian 文末脚注观感）。
+   Crepe 默认 dl/dt/dd 都是 block，序号会和解释分成两行 —— 用 flex + baseline
+   让 dt（序号）和 dd（解释）并排、首行对齐。dd 里仍可放多段/list，不受影响。 */
+.mk-host .ProseMirror dl[data-type="footnote_definition"] {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding-left: 14px;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+  font-size: .92em;
+}
+/* dt 是序号 + 跳回引用的热区：配对语法是 [^n]:，界面只显示裸 n，做成上标
+   （和正文 [n] 呼应）。flex 下 vertical-align 无效，所以靠「缩小字号 +
+   position:relative 上移」模拟上标；baseline 对齐保证它仍落在解释首行。 */
+.mk-host .ProseMirror dl[data-type="footnote_definition"] > dt {
+  flex: none;
+  font-size: .7em;
+  position: relative;
+  top: -.45em;
+  color: var(--fn-ink);
+  cursor: pointer;
+  user-select: none;
+}
+.mk-host .ProseMirror dl[data-type="footnote_definition"] > dd {
+  flex: 1;
+  min-width: 0;
+  cursor: default;
+}
+.mk-host .ProseMirror dl[data-type="footnote_definition"] > dt:hover { text-decoration: underline; }
+.mk-host .ProseMirror dl[data-type="footnote_definition"] > dd > p { margin: 0; }
+
+/* 点击跳转后的高亮光晕：挂 body、fixed 定位、每帧跟随目标。
+   不能把 class 加到节点上 —— 点 atom 会让 PM 重建 DOM、class 随之丢失。 */
+.mk-fn-halo {
+  position: fixed; z-index: 89;
+  border-radius: 5px;
+  pointer-events: none;
+  box-shadow: 0 0 0 2px var(--find-hit-cur, rgba(200, 140, 0, .55));
+  background: var(--find-hit, rgba(255, 214, 10, .28));
+}
+.mk-fn-halo[hidden] { display: none; }
+.mk-fn-halo-on { animation: mk-fn-halo 1.3s ease-out forwards; }
+@keyframes mk-fn-halo {
+  0%, 30% { opacity: 1; }
+  100%    { opacity: 0; }
+}
+
+/* 悬停预览浮层：挂在 body、fixed 定位，夹在视口内 */
+.mk-fn-tip {
+  position: fixed; z-index: 90;
+  max-width: min(360px, calc(100vw - 24px));
+  min-width: 120px;
+  padding: 9px 12px;
+  background: var(--card);
+  color: var(--ink);
+  border: 1px solid var(--line-float);
+  border-radius: var(--radius-float);
+  box-shadow: var(--shadow-float-sm);
+  font-size: 13px; line-height: 1.65;
+  pointer-events: none;       /* 纯预览：不抢焦点、不让鼠标移上去打断编辑 */
+  animation: find-in .12s ease-out;
+}
+.mk-fn-tip[hidden] { display: none; }
+.mk-fn-tip p { margin: 0; }
+.mk-fn-tip p + p { margin-top: 6px; }
+
+/* 输入 [^n] 后弹出的「写脚注内容」输入框（挂 body、fixed 定位贴光标） */
+.mk-fn-input {
+  position: fixed; z-index: 95;
+  width: 300px;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 12px;
+  background: var(--card);
+  color: var(--ink);
+  border: 1px solid var(--line-float);
+  border-radius: var(--radius-float);
+  box-shadow: var(--shadow-float);
+  font-size: 13px;
+  animation: find-in .12s ease-out;
+}
+.mk-fn-input[hidden] { display: none; }
+.mk-fn-input-head { display: flex; align-items: center; justify-content: space-between; }
+.mk-fn-input-tag { font-weight: 600; color: var(--fn-ink); }
+.mk-fn-input-close {
+  border: 0; background: none; color: var(--muted);
+  font-size: 18px; line-height: 1; cursor: pointer; padding: 0 2px;
+}
+.mk-fn-input-close:hover { color: var(--ink); }
+.mk-fn-input-field {
+  width: 100%; box-sizing: border-box;
+  padding: 7px 9px;
+  background: var(--bg); color: var(--ink);
+  border: 1px solid var(--line-strong); border-radius: 6px;
+  outline: none; font: inherit;
+}
+.mk-fn-input-field:focus { border-color: var(--fn-ink); }
+.mk-fn-input-foot { display: flex; align-items: center; justify-content: space-between; }
+.mk-fn-input-foot span { color: var(--muted); font-size: 11px; }
+.mk-fn-input-ok {
+  border: 1px solid var(--line-strong); background: var(--card); color: var(--ink);
+  border-radius: 6px; padding: 4px 12px; cursor: pointer; font: inherit;
+}
+.mk-fn-input-ok:hover { background: var(--hover); }
 
 /* 查找框。绝对定位在 .editor-wrap 右上角 —— 找的是**这一篇**，框就贴在正文边上。
    和右下角那枚胶囊一样走 --inset-r，右缘对齐。 */

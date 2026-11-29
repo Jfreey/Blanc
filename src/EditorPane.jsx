@@ -6,6 +6,8 @@ import { Fragment, Slice } from "@milkdown/kit/prose/model";
 import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
 import { $prose, replaceAll } from "@milkdown/kit/utils";
 import { colorMarkPlugins } from "./colorMarks.jsx";
+import { installFootnotes, footnoteNavPlugin } from "./footnotes.jsx";
+import { footnoteEditPlugins, runInsertFootnote } from "./footnoteEdit.jsx";
 import ColorPalette, {
   makeColorOpener, applyColor, iconSvg, COLOR_ICON_KEYS,
 } from "./colorPalette.jsx";
@@ -16,7 +18,7 @@ import ColorPalette, {
    nord-dark 是冷蓝灰、和这个 app 的暖中性 UI 不同调。
    夜间模式只是给 <html> 加一个 data-theme，CSS 那边跟着切。 */
 import "@milkdown/crepe/theme/common/style.css";   // 功能样式：把手/工具条/列表/代码块…
-import { api, desktop } from "./api.js";
+import { api, desktop, uiPrefs } from "./api.js";
 import OutlineRail from "./OutlineRail.jsx";
 import { splitFrontmatter, joinFrontmatter, propsToRows, readTypes, guessType,
          UI_KEY, TYPES_KEY } from "./props.js";
@@ -394,6 +396,8 @@ function EditorInner({ doc, onDirtyChange, onSaved, onFlushSave, onStats,
     let dead = false;
     /** boot 是 async 的，cleanup 可能先跑 —— 所以 crepe 存到外层变量再判空。 */
     let instance = null;
+    /** 脚注交互的浮层/监听器（挂 root 上），卸载时一并回收。 */
+    let disposeFootnotes = null;
     const boot = async () => {
     /* 交给 Crepe 的是**正文**，frontmatter 那段已经被切走了（见 props.js 的 A2 方案）。
        切完顺手把属性存进 state 给面板用 —— 注意 broken 那条：YAML 坏了的话
@@ -407,12 +411,13 @@ function EditorInner({ doc, onDirtyChange, onSaved, onFlushSave, onStats,
        静态 import 的话 Rollup 没法按属性摇树，实测主包 1947 kB → 2543 kB。
        动态引入会单独出一个 chunk（App.jsx 的图标选择器本来就这么干），
        缓存后只拉一次，首屏零成本。 */
-    let icons = { fg: "", bg: "" };
+    let icons = { fg: "", bg: "", footnote: "" };
     try {
       const m = await import("./lucideAll");
       icons = {
         fg: iconSvg(m.NODES[COLOR_ICON_KEYS.fg], COLOR_ICON_KEYS.fg),
         bg: iconSvg(m.NODES[COLOR_ICON_KEYS.bg], COLOR_ICON_KEYS.bg),
+        footnote: iconSvg(m.NODES["list-ordered"], "list-ordered"),
       };
     } catch (err) {
       // 图标取不到不该拦住整个编辑器，退化成空图标继续跑
@@ -470,6 +475,12 @@ function EditorInner({ doc, onDirtyChange, onSaved, onFlushSave, onStats,
                   makeColorOpener(c, openColorRef.current, "bg", true);
                 },
               });
+            // addItem 返回的是 group 实例、不是 builder —— 新组必须从 builder 重新起链
+            builder.addGroup("footnote", "脚注").addItem("insert-footnote", {
+              label: "添加脚注",
+              icon: icons.footnote,
+              onRun: (c) => runInsertFootnote(c),
+            });
           },
         },
       },
@@ -482,6 +493,11 @@ function EditorInner({ doc, onDirtyChange, onSaved, onFlushSave, onStats,
     // 文字颜色 / 字背景色。必须在 create() 之前 use：schema 插件要在
     // SchemaReady 建表时进 marksCtx，remark 插件要在 ParserReady 之前挂上。
     for (const plugin of colorMarkPlugins) crepe.editor.use(plugin);
+    // 脚注写入侧：输入 [^n] 弹输入框 + 斜线菜单插入命令。
+    // 和 colorMark 同理，input rule 要在 SchemaReady 时写入 inputRulesCtx。
+    for (const plugin of footnoteEditPlugins) crepe.editor.use(plugin);
+    // 脚注定义里的 dt 标成不可编辑 —— 否则 ↑/↓ 光标会钻进 dt 跳到文末
+    crepe.editor.use(footnoteNavPlugin);
     // 框选高亮：被完整选中的块逐块挂 .mk-bs。
     // use() 收的必须是「造插件的函数」本身，多包一层箭头会丢掉 ctx
     crepe.editor.use(blockFramePlugin);
@@ -522,10 +538,16 @@ function EditorInner({ doc, onDirtyChange, onSaved, onFlushSave, onStats,
       }
       installDragGhost(rootRef.current, getView);
       installBlockSelect(rootRef.current, getView);
+      // 脚注：悬停预览 + 点击跳转。落盘仍走 gfm preset，这里只加编辑器侧交互。
+      disposeFootnotes = installFootnotes(rootRef.current);
       // 首次创建时就得按当前锁状态落一次 —— 下面那个 useEffect 跑在
       // crepe.create() 之前，那时 crepeRef 还是 null，什么都做不了。
       applyLock(crepe, lockedRef.current);
-      setView(crepe.editor.ctx.get(editorViewCtx) ?? null);
+      /* 粘贴过滤挂在 view 级 props 上（理由见 pasteAsPlainText）。
+         create() 之后才能拿到活着的 view，再早 setProps 无处可落。 */
+      const view = crepe.editor.ctx.get(editorViewCtx) ?? null;
+      view?.setProps({ handlePaste: pasteAsPlainText });
+      setView(view);
     });
     };
 
@@ -540,6 +562,7 @@ function EditorInner({ doc, onDirtyChange, onSaved, onFlushSave, onStats,
       if (touchedRef.current) doSave();
       // boot 是 async 的：图标模块还在路上时组件就卸载了的话，
       // instance 还是 null（dead 也会挡住它继续建）。所以这里必须判空。
+      disposeFootnotes?.();
       instance?.destroy();
       crepeRef.current = null;
     };
@@ -2139,6 +2162,44 @@ const scanHits = (doc, q) => {
     return false;   // textblock 内部只有 inline，别往里再走
   });
   return out;
+};
+
+/* ===== 粘贴：外部剪贴板一律按纯文本落 =====
+   从网页 / Word / 聊天窗口复制过来的东西，剪贴板里同时有 text/html 和 text/plain。
+   ProseMirror 默认取 HTML 那一份去解析，于是字体、字号、颜色、标题层级、列表、
+   居中……全被当成结构搬进正文，认不出来的标签还会作为原始 HTML 节点留在 .md 里
+   （`<div style="...">` 就是这么进去的）。
+   这里改成：只要有 HTML 就丢掉它，只把 text/plain 交给 PasteText ——
+   换行还原成段落，其余一个字不多。
+
+   三条放行的例外（都 return false，交回默认逻辑）：
+     · 剪贴板里是文件 → 截图 / Finder 拖来的图，得让 Crepe 走插图那条路
+     · HTML 带 data-pm-slice → ProseMirror 自己复制的（本 app 跨窗口、或别家 PM
+       应用）。那份 HTML 是 schema 的忠实快照，本来就没有外部样式，削平只会让
+       「复制一段带颜色的文字到另一篇」丢颜色
+     · 设置里关了「粘贴过滤」（pastePlain = false）→ 回到原生行为
+   另外只有 HTML 没有文本时也放行：宁可让默认逻辑试着解析，也别把内容吞掉。
+
+   偏好每次粘贴现读 uiPrefs：localStorage 在各窗口间共享，改完立刻对每个
+   已经开着的窗口生效，不用把设置一路 prop 传到编辑器里。
+
+   ⚠️ 必须挂在 view 级 props（`view.setProps`）而不是注册成插件：
+   @milkdown/plugin-clipboard 自己也有一条 handlePaste，`someProp` 按 plugins
+   顺序找，它排在我们的插件前面 —— 实测那样写完全没生效，粘进来还是
+   `# 标题` + `* 列表项`。view 级 props 在 someProp 里**最先**被查，才拦得住。 */
+const pasteAsPlainText = (view, event) => {
+  const dt = event?.clipboardData;
+  // view.pasteText() 内部会用一个空的 ClipboardEvent 再进来一次
+  if (!dt) return false;
+  if (dt.files && dt.files.length) return false;
+  if (uiPrefs.get().pastePlain === false) return false;
+  const html = dt.getData("text/html");
+  if (!html) return false;                        // 本来就是纯文本，默认行为已经对
+  if (html.includes("data-pm-slice")) return false;
+  const text = dt.getData("text/plain");
+  if (!text) return false;
+  view.pasteText(text);
+  return true;
 };
 
 const emptyFind = { q: "", replace: "", idx: 0, hits: [] };
