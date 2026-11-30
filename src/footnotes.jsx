@@ -171,44 +171,74 @@ export function installFootnotes(root, getView) {
       return;
     }
 
-    // 点击定义左侧的 dt（写着 label 的那个）→ 跳回第一个引用
-    const dt = el.closest(`${DEF} dt`);
-    if (dt && root.contains(dt)) {
-      const def = dt.closest(DEF);
-      e.preventDefault();
-      e.stopPropagation();
-      jump(REF, def?.dataset.label ?? "");
-    }
+    /* 定义左侧的 dt（写着 label）：**不再**当跳转热区。
+       中文 label 时 dt 有 21px 宽，点定义行很容易命中它 —— 一旦 preventDefault
+       跳回引用，浏览器就把 caret 落到定义段落 offset 0（行首），正是用户报的
+       「点定义行光标跳到行首」。现在让点击走默认行为，caret 落在定义内容里。
+       从引用跳定义仍保留（sup 点击），反向跳转可由下次再点同一 dt 之外的地方编辑。 */
   };
 
-  /* 尾随脚注导致点击定位失效：段落以 footnote_reference 原子结尾时（DOM 里 sup
-     后面跟着 ProseMirror 的 separator/trailingBreak），浏览器 mousedown 把 caret
-     一律放在文本开头 —— caretRangeFromPoint 给的是正确位置，但落下的 DOM
-     selection 恒为 offset 0。这里在 mousedown 阶段用 posAtCoords 算出正确位置
-     接管选区（capture 阶段，早于 PM/浏览器的默认处理）。 */
+  /* 脚注相关段落的点击定位失效：
+     · 正文段落以 footnote_reference 原子结尾时（sup 后面跟着 PM 的
+       separator/trailingBreak），浏览器 mousedown 把 caret 一律放在文本开头；
+     · 定义段落（dd > p）在打包版 WKWebView 上同样会把 caret 落到行首（中文 label
+       让 dt 更宽、布局不同，更容易踩到）。
+     两种情况下 caretRangeFromPoint / posAtCoords 给的都是正确位置，但浏览器落下的
+     DOM selection 是错的。这里在 mousedown 阶段用 posAtCoords 算出正确位置接管选区。
+     普通段落、带修饰键的选区操作、dt/sup 的跳转点击都不碰，交回默认行为。 */
   const onDown = (e) => {
-    if (e.button !== 0 || !getView) return;
+    if (e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || !getView) return;
     const el = e.target instanceof Element ? e.target : null;
     if (!el) return;
     // 点在脚注引用上是要跳转，不接管
     if (el.closest(REF)) return;
-    const p = el.closest("p");
+    // dt 不在 p 内，点它时改用所在定义的 dd > p 作为判定段落
+    const dt = el.closest(`${DEF} dt`);
+    const p = dt ? dt.closest(DEF)?.querySelector("dd p") : el.closest("p");
     if (!p || !root.contains(p)) return;
 
-    // 只处理「脚注在末尾」的段落：跳过 PM 的 separator/trailingBreak 后末元素是 sup
-    const kids = [...p.children].filter((c) =>
-      !c.classList.contains("ProseMirror-separator") &&
-      !c.classList.contains("ProseMirror-trailingBreak"));
-    const last = kids[kids.length - 1];
-    if (!last || last.getAttribute("data-type") !== "footnote_reference") return;
+    // 命中两类候选段落之一才接管：
+    //  ① 定义段落 dd > p
+    //  ② 正文段落，且跳过 separator/trailingBreak 后末元素是脚注原子
+    const inDef = !!p.closest(DEF);
+    let trailingRef = false;
+    if (!inDef) {
+      const kids = [...p.children].filter((c) =>
+        !c.classList.contains("ProseMirror-separator") &&
+        !c.classList.contains("ProseMirror-trailingBreak"));
+      const last = kids[kids.length - 1];
+      trailingRef = !!last && last.getAttribute("data-type") === "footnote_reference";
+    }
+    if (!inDef && !trailingRef) return;
 
     const view = getView();
-    const pos = view?.posAtCoords({ left: e.clientX, top: e.clientY });
-    if (!pos || pos.inside == null) return;
+    let targetPos;
+    if (dt) {
+      /* 点在 dt 上：posAtCoords 会命中相邻空白段落，posAtDOM 拿到的是 PM 重建前的
+         旧 DOM 节点也会出错。改成按 label 在 doc 里找定义节点，取它内部第一个
+         paragraph 的起始内容位置。 */
+      const def = dt.closest(DEF);
+      const label = def?.dataset.label ?? "";
+      let found = false;
+      view?.state.doc.descendants((node, pos) => {
+        if (found || node.type.name !== "footnote_definition") return;
+        if (String(node.attrs?.label ?? "") !== label) return;
+        node.forEach((child, offset) => {
+          if (!found && child.type.name === "paragraph") {
+            targetPos = pos + 1 + offset + 1;  // 进入 definition → 进入 paragraph 内容
+            found = true;
+          }
+        });
+      });
+    } else {
+      const pos = view?.posAtCoords({ left: e.clientX, top: e.clientY });
+      if (!pos || pos.inside == null) return;
+      targetPos = pos.pos;
+    }
+    if (targetPos == null) return;
     /* 不能在这里直接 setSelection：PM 自己的 mousedown 监听随后会按浏览器的
        （错误的）DOM selection 再 dispatch 一次，把我们的位置覆盖掉（实测
        dispatch from=15 → from=7）。推迟到本轮事件结束后再设，盖在 PM 之后。 */
-    const targetPos = pos.pos;
     setTimeout(() => {
       const v = getView?.();
       if (!v || v !== view) return;
