@@ -539,7 +539,7 @@ function EditorInner({ doc, onDirtyChange, onSaved, onFlushSave, onStats,
       installDragGhost(rootRef.current, getView);
       installBlockSelect(rootRef.current, getView);
       // 脚注：悬停预览 + 点击跳转。落盘仍走 gfm preset，这里只加编辑器侧交互。
-      disposeFootnotes = installFootnotes(rootRef.current);
+      disposeFootnotes = installFootnotes(rootRef.current, getView);
       // 首次创建时就得按当前锁状态落一次 —— 下面那个 useEffect 跑在
       // crepe.create() 之前，那时 crepeRef 还是 null，什么都做不了。
       applyLock(crepe, lockedRef.current);

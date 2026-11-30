@@ -68,7 +68,7 @@ export const footnoteNavPlugin = $prose(() => new Plugin({
 const byLabel = (root, selector, label) =>
   [...root.querySelectorAll(selector)].find((el) => el.dataset.label === label) || null;
 
-export function installFootnotes(root) {
+export function installFootnotes(root, getView) {
   if (!root) return () => {};
 
   const tip = document.createElement("div");
@@ -181,11 +181,49 @@ export function installFootnotes(root) {
     }
   };
 
+  /* 尾随脚注导致点击定位失效：段落以 footnote_reference 原子结尾时（DOM 里 sup
+     后面跟着 ProseMirror 的 separator/trailingBreak），浏览器 mousedown 把 caret
+     一律放在文本开头 —— caretRangeFromPoint 给的是正确位置，但落下的 DOM
+     selection 恒为 offset 0。这里在 mousedown 阶段用 posAtCoords 算出正确位置
+     接管选区（capture 阶段，早于 PM/浏览器的默认处理）。 */
+  const onDown = (e) => {
+    if (e.button !== 0 || !getView) return;
+    const el = e.target instanceof Element ? e.target : null;
+    if (!el) return;
+    // 点在脚注引用上是要跳转，不接管
+    if (el.closest(REF)) return;
+    const p = el.closest("p");
+    if (!p || !root.contains(p)) return;
+
+    // 只处理「脚注在末尾」的段落：跳过 PM 的 separator/trailingBreak 后末元素是 sup
+    const kids = [...p.children].filter((c) =>
+      !c.classList.contains("ProseMirror-separator") &&
+      !c.classList.contains("ProseMirror-trailingBreak"));
+    const last = kids[kids.length - 1];
+    if (!last || last.getAttribute("data-type") !== "footnote_reference") return;
+
+    const view = getView();
+    const pos = view?.posAtCoords({ left: e.clientX, top: e.clientY });
+    if (!pos || pos.inside == null) return;
+    /* 不能在这里直接 setSelection：PM 自己的 mousedown 监听随后会按浏览器的
+       （错误的）DOM selection 再 dispatch 一次，把我们的位置覆盖掉（实测
+       dispatch from=15 → from=7）。推迟到本轮事件结束后再设，盖在 PM 之后。 */
+    const targetPos = pos.pos;
+    setTimeout(() => {
+      const v = getView?.();
+      if (!v || v !== view) return;
+      const { state } = v;
+      const Sel = state.selection.constructor;
+      v.dispatch(state.tr.setSelection(Sel.near(state.doc.resolve(targetPos))));
+    }, 0);
+  };
+
   const onScroll = () => hideTip();
 
   root.addEventListener("mouseover", onOver);
   root.addEventListener("mouseout", onOut);
   root.addEventListener("click", onClick, true);
+  document.addEventListener("mousedown", onDown, true);
   const scroller = root.closest(".editor-scroll");
   scroller?.addEventListener("scroll", onScroll, { passive: true });
 
@@ -195,6 +233,7 @@ export function installFootnotes(root) {
     root.removeEventListener("mouseover", onOver);
     root.removeEventListener("mouseout", onOut);
     root.removeEventListener("click", onClick, true);
+    document.removeEventListener("mousedown", onDown, true);
     scroller?.removeEventListener("scroll", onScroll);
     tip.remove();
     halo.remove();
