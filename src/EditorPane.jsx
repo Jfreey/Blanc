@@ -456,6 +456,28 @@ function EditorInner({ doc, onDirtyChange, onSaved, onFlushSave, onStats,
           },
         },
         [CrepeFeature.BlockEdit]: {
+          /* 块把手定位：Crepe 默认拿 active.el 的 rect 当锚点，而 filterNodes 只排除
+             table/blockquote/math_inline —— 点在脚注原子 <sup> 或定义 <dl>/<dt> 上时，
+             active.el 会命中那个小节点（sup 还有 line-height:0，rect 退化），把手就
+             飞到行尾/文字上。这里强制用**顶层块**的 DOM rect 当锚点：
+             $pos.before(1) 是文档一级节点的起点，nodeDOM 拿到整段 <p>/<dl>。 */
+          blockHandle: {
+            getPosition: ({ ctx: c, active }) => {
+              const v = c.get(editorViewCtx);
+              try {
+                const top = active.$pos.depth > 0 ? active.$pos.before(1) : active.$pos.pos;
+                const el = v?.nodeDOM(top);
+                if (el?.getBoundingClientRect) return el.getBoundingClientRect();
+              } catch { /* 落到 active.el */ }
+              return active.el.getBoundingClientRect();
+            },
+            /* 默认的 getPlacement 会读把手自己的 rect（带 .2s transition），在
+               left/left-start 之间来回摆；用块内容高度直接判，稳。 */
+            getPlacement: ({ active }) =>
+              active.node.type.name === "heading" || active.node.childCount > 2
+                ? "left-start"
+                : "left",
+          },
           buildMenu: (builder) => {
             builder
               .addGroup("color", "文字颜色")
