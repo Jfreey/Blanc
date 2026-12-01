@@ -178,13 +178,12 @@ export function installFootnotes(root, getView) {
        从引用跳定义仍保留（sup 点击），反向跳转可由下次再点同一 dt 之外的地方编辑。 */
   };
 
-  /* 脚注相关段落的点击定位失效：
-     · 正文段落以 footnote_reference 原子结尾时（sup 后面跟着 PM 的
-       separator/trailingBreak），浏览器 mousedown 把 caret 一律放在文本开头；
-     · 定义段落（dd > p）在打包版 WKWebView 上同样会把 caret 落到行首（中文 label
-       让 dt 更宽、布局不同，更容易踩到）。
-     两种情况下 caretRangeFromPoint / posAtCoords 给的都是正确位置，但浏览器落下的
-     DOM selection 是错的。这里在 mousedown 阶段用 posAtCoords 算出正确位置接管选区。
+  /* 脚注相关段落的点击定位失效（打包版 WKWebView）：
+     · 正文段落**只要含脚注原子**（contenteditable=false 的 sup，无论行首/中/尾），
+       点该行任意位置，浏览器 mousedown 都把 caret 落到文本开头；
+     · 定义段落（dd > p）同样会把 caret 落到行首（中文 label 让 dt 更宽，更容易踩到）。
+     caretRangeFromPoint / posAtCoords 给的是正确位置，但浏览器落下的 DOM selection 是错的。
+     这里在 mousedown 阶段用 posAtCoords 算出正确位置接管选区。
      普通段落、带修饰键的选区操作、dt/sup 的跳转点击都不碰，交回默认行为。 */
   const onDown = (e) => {
     if (e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || !getView) return;
@@ -199,17 +198,16 @@ export function installFootnotes(root, getView) {
 
     // 命中两类候选段落之一才接管：
     //  ① 定义段落 dd > p
-    //  ② 正文段落，且跳过 separator/trailingBreak 后末元素是脚注原子
+    //  ② 正文段落，**只要含任意脚注原子**（不再要求它在末尾）
+    // 打包版 WKWebView 上，段落里只要有 contenteditable=false 的 sup，
+    // 点该行任意位置浏览器就把 caret 落到行首 —— 与脚注在行首/中/尾无关。
+    // 之前只判「末元素是 sup」，漏掉了脚注在中间的行。
     const inDef = !!p.closest(DEF);
-    let trailingRef = false;
+    let hasRef = false;
     if (!inDef) {
-      const kids = [...p.children].filter((c) =>
-        !c.classList.contains("ProseMirror-separator") &&
-        !c.classList.contains("ProseMirror-trailingBreak"));
-      const last = kids[kids.length - 1];
-      trailingRef = !!last && last.getAttribute("data-type") === "footnote_reference";
+      hasRef = !!p.querySelector('sup[data-type="footnote_reference"]');
     }
-    if (!inDef && !trailingRef) return;
+    if (!inDef && !hasRef) return;
 
     const view = getView();
     let targetPos;
