@@ -2484,7 +2484,8 @@ html[data-wide] .editor-skeleton { max-width: none; padding-inline: var(--ed-pad
 .mk-host .ProseMirror dl[data-type="footnote_definition"] > dd {
   flex: 1;
   min-width: 0;
-  cursor: default;
+  /* cursor 不设：继承编辑器的 text/I-beam。曾写 default，结果脚注 value
+     上悬停是箭头而不是输入光标，看着像不能编辑（其实能）。 */
 }
 .mk-host .ProseMirror dl[data-type="footnote_definition"] > dt:hover { text-decoration: underline; }
 .mk-host .ProseMirror dl[data-type="footnote_definition"] > dd > p { margin: 0; }
