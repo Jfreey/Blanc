@@ -2318,7 +2318,16 @@ function installBlockSelect(root, getView) {
     if (!view.dom.contains(el)) return true;            // 正文之外（左右留白、正文上下）
     // 正文之内：不在任何一块的矩形里 = 块间空隙，也是空白
     const block = el.closest(".ProseMirror > *") || el;
-    const parts = block.querySelectorAll("p,h1,h2,h3,h4,h5,h6,ul,ol,li,pre,blockquote,table,img");
+    // 脚注定义整块都是内容（左侧序号 dt + 解释 dd 的 padding 也要能点进去放光标），
+    // 不能让 isBlank 把 dt/padding 判成空白而起块拖选框。
+    if (block.matches('dl[data-type="footnote_definition"]')) return false;
+    /* ProseMirror 的内部节点（atom 后的 separator img、行尾 trailingBreak br）
+       不算真实文字：它们是零尺寸占位，rect 落不到点击点上。若把 separator 当成
+       img 计入 parts，含脚注原子的段落就会被误判成「空白」→ onZoneDown 起块拖选框，
+       表现为点带脚注的行光标跳块首、拖拽变成框选（实测 2026-12-01）。 */
+    const parts = [...block.querySelectorAll("p,h1,h2,h3,h4,h5,h6,ul,ol,li,pre,blockquote,table,img")]
+      .filter((k) => !k.classList.contains("ProseMirror-separator")
+                  && !k.classList.contains("ProseMirror-trailingBreak"));
     // 整块就是一段文字（标题、纯文本段落，里面没有子元素）：命中即文字，不是空白。
     // 不判这一条的话，点标题会被当成空白拦掉 → 光标没落进去，Cmd+A 选的还是上一处
     if (!parts.length) return false;
